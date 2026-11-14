@@ -44,7 +44,7 @@ Sätt `PAIR_NAVIGATOR=copilot`, till exempel i projektets `.claude/settings.json
 { "env": { "PAIR_NAVIGATOR": "copilot" } }
 ```
 
-Copilot CLI installeras med `npm install -g @github/copilot` och loggar in med `copilot login`. Kontot behöver en Copilot-licens, och varje granskning drar AI-krediter (premium requests).
+Copilot CLI installeras med `npm install -g @github/copilot`, eller som fristående binär från [releases](https://github.com/github/copilot-cli/releases) (ingen Node behövs), och loggar in med `copilot login`. Ligger binären utanför `PATH`: sätt `PAIR_COPILOT_BIN` till sökvägen. Kontot behöver en Copilot-licens, och varje granskning drar AI-krediter (premium requests).
 
 Skillnader mot Codex:
 - Copilot saknar `--output-schema`. Schemat skickas med i prompten, och svaret valideras i hooken. Ett svar som inte går att tolka räknas som en misslyckad granskning, och Claude släpps.
