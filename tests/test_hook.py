@@ -1,15 +1,46 @@
 """Tests for the navigator Stop hook, using a fake codex and a fake copilot. Run: python3 -m unittest discover tests"""
+import atexit
+import io
 import json
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 HOOK = REPO / ".claude" / "hooks" / "codex-navigator.py"
-FAKE = Path(__file__).resolve().parent / "fake_codex.py"
-FAKE_COPILOT = Path(__file__).resolve().parent / "fake_copilot.py"
+TESTS = Path(__file__).resolve().parent
+FAKE_BIN_DIR = Path(tempfile.mkdtemp(prefix="pair-fakes-"))
+atexit.register(shutil.rmtree, FAKE_BIN_DIR, True)
+
+
+def fake_bin(script):
+    """Return a path the hook can execute that runs tests/<script>.
+
+    Elsewhere the script runs via its shebang. Windows cannot execute a .py file directly,
+    and group policy may block .cmd/.bat wrappers, so there the script is wrapped in an .exe
+    the way pip builds console scripts: distlib's launcher + a shebang + a zip with __main__.py."""
+    path = TESTS / script
+    if os.name != "nt":
+        return path
+    import pip  # the launcher ships in pip's vendored distlib
+
+    launcher = Path(pip.__file__).parent / "_vendor" / "distlib" / "t64.exe"
+    main = f"import runpy, sys\nsys.argv[0] = {str(path)!r}\nrunpy.run_path({str(path)!r}, run_name='__main__')\n"
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("__main__.py", main)
+    exe = FAKE_BIN_DIR / f"{path.stem}.exe"
+    exe.write_bytes(launcher.read_bytes() + f'#!"{sys.executable}"\r\n'.encode() + archive.getvalue())
+    return exe
+
+
+FAKE = fake_bin("fake_codex.py")
+FAKE_COPILOT = fake_bin("fake_copilot.py")
 
 LGTM = {"verdict": "LGTM", "summary": "Ser bra ut.", "comments": []}
 CHANGES = {
@@ -44,17 +75,18 @@ class HookTest(unittest.TestCase):
         pair = self.root / ".pair"
         pair.mkdir(exist_ok=True)
         (pair / ".gitignore").write_text("*\n")
-        (pair / "session.md").write_text(goal)
+        (pair / "session.md").write_text(goal, encoding="utf-8")
         if autopilot:
             (pair / "autopilot").touch()
 
     def write(self, name, text):
-        (self.root / name).write_text(text)
+        (self.root / name).write_text(text, encoding="utf-8")
 
     def run_hook(self, review=LGTM, continuing=False, message="", fail=False, **env):
         self.prompt_file.unlink(missing_ok=True)
         environ = {
-            **os.environ,
+            # Drop the caller's PAIR_* settings: an inherited PAIR_NAVIGATOR or *_BIN would run a real navigator
+            **{k: v for k, v in os.environ.items() if not k.startswith("PAIR_")},
             "CLAUDE_PROJECT_DIR": str(self.root),
             **self.NAVIGATOR_ENV,
             "FAKE_REVIEW": json.dumps(review),
@@ -64,7 +96,8 @@ class HookTest(unittest.TestCase):
         if fail:
             environ["FAKE_FAIL"] = "1"
         payload = json.dumps({"stop_hook_active": continuing, "last_assistant_message": message})
-        proc = subprocess.run(["python3", str(HOOK)], input=payload, capture_output=True, text=True, env=environ)
+        proc = subprocess.run([sys.executable, str(HOOK)], input=payload, capture_output=True, text=True,
+                              encoding="utf-8", env=environ)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout) if proc.stdout.strip() else None
 
@@ -72,7 +105,7 @@ class HookTest(unittest.TestCase):
         return self.prompt_file.exists()
 
     def prompt(self):
-        return self.prompt_file.read_text()
+        return self.prompt_file.read_text(encoding="utf-8")
 
     def state(self):
         return json.loads((self.root / ".pair" / "state.json").read_text())
@@ -146,7 +179,10 @@ class HookTest(unittest.TestCase):
         self.assertIn("misslyckades", out["systemMessage"])
 
     def test_repo_without_commits(self):
-        subprocess.run(["rm", "-rf", str(self.root / ".git")], check=True)
+        # Git marks object files read-only, which blocks deleting them on Windows
+        for path in (self.root / ".git").rglob("*"):
+            path.chmod(0o700)
+        shutil.rmtree(self.root / ".git")
         self.git("init", "-q")
         self.start()
         out = self.run_hook()
@@ -249,7 +285,7 @@ class CopilotHookTest(HookTest):
         args_file = self.root.parent / f"{self.root.name}-args.json"
         self.addCleanup(args_file.unlink, missing_ok=True)
         self.run_hook(FAKE_ARGS_OUT=str(args_file))
-        args = json.loads(args_file.read_text())
+        args = json.loads(args_file.read_text(encoding="utf-8"))
         denied = {args[i + 1] for i, a in enumerate(args) if a == "--deny-tool"}
         self.assertEqual(denied, {"write", "shell", "url"})
         self.assertIn("--disable-builtin-mcps", args)

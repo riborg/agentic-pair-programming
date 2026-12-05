@@ -44,7 +44,8 @@ SCOPE = [
 
 
 def git(root, *args, env=None):
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, env=env)
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", env=env)
 
 
 def snapshot_tree(root):
@@ -123,7 +124,8 @@ def run_codex(root, prompt):
         ]
         if os.environ.get("PAIR_CODEX_MODEL"):
             cmd[2:2] = ["-m", os.environ["PAIR_CODEX_MODEL"]]
-        proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=NAVIGATOR_TIMEOUT)
+        proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=NAVIGATOR_TIMEOUT)
         if proc.returncode != 0 or not out.exists():
             raise RuntimeError((proc.stderr or proc.stdout).strip()[-800:])
         return json.loads(out.read_text(encoding="utf-8"))
@@ -161,7 +163,8 @@ def run_copilot(root, prompt):
         ]
         if os.environ.get("PAIR_COPILOT_MODEL"):
             cmd += ["--model", os.environ["PAIR_COPILOT_MODEL"]]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=NAVIGATOR_TIMEOUT,
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=NAVIGATOR_TIMEOUT,
                               stdin=subprocess.DEVNULL)
         if proc.returncode != 0:
             raise RuntimeError((proc.stderr or proc.stdout).strip()[-800:])
@@ -218,6 +221,10 @@ AUTOPILOT_CONTINUE = (
 
 
 def main():
+    # Claude Code talks UTF-8 on stdin/stdout. Without UTF-8 mode Windows Python defaults to the
+    # ANSI code page (cp1252), which cannot encode 🧭 and misreads å/ä/ö.
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
     inp = json.load(sys.stdin)
     root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or inp.get("cwd") or ".")
     pair_dir = root / ".pair"
@@ -227,7 +234,7 @@ def main():
     autopilot = (pair_dir / "autopilot").exists()
 
     state_file = pair_dir / "state.json"
-    state = json.loads(state_file.read_text()) if state_file.exists() else {}
+    state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
     continuing = bool(inp.get("stop_hook_active"))
     if not continuing:
         # a fresh user turn starts a fresh review cycle and a fresh autopilot run
@@ -235,7 +242,7 @@ def main():
         state["steps"] = 0
 
     def save():
-        state_file.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+        state_file.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
     driver_msg = last_driver_message(inp)
     marker = driver_marker(driver_msg)
